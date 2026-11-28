@@ -11,6 +11,21 @@
 //     with walls, and compare the full population field after every step. The
 //     two schemes share no storage code, so agreement to round-off is strong
 //     evidence that the in-place scheme is right.
+//
+//  3. THE SAME CROSS-CHECK THROUGH AN OPEN CHANNEL, once per outlet code. Test
+//     2 has Solid walls only, and a Solid wall never reads another node's
+//     populations -- so it could not see the one way the in-place scheme can
+//     fail. Esoteric Pull loads and stores the SAME slots, so a node that reads
+//     a NEIGHBOUR's populations inside the sweep gets the neighbour's
+//     post-collision set with every direction swapped if the neighbour has
+//     already been processed. NrmOutFree (the donor's whole distribution),
+//     NrmOutEq (the upstream velocity) and NrmOutXp (the upstream tangential
+//     velocity) all read a neighbour, and every one read it reversed until
+//     2026-11-28: demonstrator/urban's solved wind pressurised its whole domain
+//     to rho = 1.278 against an imposed 1 (FluidSolver's run_step banner has the
+//     measurement). TwoLattice reads and writes separate arrays and cannot have
+//     the hazard, so it is the reference. The initial transverse velocity is
+//     what gives NrmOutXp's tangential copy something to get wrong.
 //==============================================================================
 #include "Check.hpp"
 #include "collision/BGK.hpp"
@@ -123,6 +138,65 @@ void cross_check(int steps) {
             (first_bad_step >= 0 ? ", diverged at step " + std::to_string(first_bad_step) : ""));
 }
 
+// Velocity inlet at x = 0, the outlet under test at x = nx-1, Solid walls in y,
+// periodic in z. Compared over Fluid cells only, as above: a RegWall node's
+// unknown directions arrive from the halo, which TwoLattice never writes and
+// Esoteric Pull bounces back, so they differ by design and are overwritten.
+template <class L, class Store>
+void outlet_cross_check(std::uint8_t code, const char* code_name, int steps) {
+  const std::string nm = std::string(L::name) + "/" + Store::name + " " + code_name;
+  const Index nx = 14, ny = 9, nz = (L::D == 3) ? 4 : 1;
+
+  using Coll = BGK<L, SecondOrderEquilibrium<L>, NoForcing, Store>;
+  Coll coll;
+  coll.omega = Real(1.4);
+
+  Domain d(nx, ny, nz, false, false, true);
+  FluidSolver<L, TwoLattice<L>,   Coll> a(d, coll);
+  FluidSolver<L, EsotericPull<L>, Coll> b(d, coll);
+  auto geom = [&](Index x, Index y, Index) -> CellType {
+    if (y == 0 || y == ny - 1) return Solid;
+    return (x == 0 || x == nx - 1) ? RegWall : Fluid;
+  };
+  // WallSpec is nested in each solver type, so the setter is generic.
+  auto walls = [&](auto& s) {
+    using WS = typename std::decay_t<decltype(s)>::WallSpec;
+    s.set_regularized_walls([&](Index x, Index y, Index) -> WS {
+      if (y == 0 || y == ny - 1) return WS{};
+      if (x == 0)      return WS{NrmXm, Real(0.03), Real(0), Real(0), Real(1)};
+      if (x == nx - 1) return WS{code, Real(0), Real(0), Real(0), Real(1)};
+      return WS{};
+    });
+  };
+  a.set_geometry(geom);  b.set_geometry(geom);
+  walls(a);  walls(b);
+  a.initialize(Real(1), Real(0.03), Real(0.01), Real(0));
+  b.initialize(Real(1), Real(0.03), Real(0.01), Real(0));
+
+  const Real tol = sizeof(Real) == 4 ? Real(1e-6) : Real(1e-13);
+  double worst = 0;
+  int first_bad_step = -1;
+  for (int t = 0; t < steps; ++t) {
+    a.step(); b.step();
+    auto ga = Kokkos::create_mirror_view_and_copy(HostSpace{}, a.gather_populations());
+    auto gb = Kokkos::create_mirror_view_and_copy(HostSpace{}, b.gather_populations());
+    auto fa = Kokkos::create_mirror_view_and_copy(HostSpace{}, a.flags());
+    for (Index n = 0; n < d.n_padded; ++n) {
+      if (fa(n) != Fluid) continue;
+      for (int i = 0; i < L::Q; ++i) {
+        const double e = std::abs(double(ga(n, i)) - double(gb(n, i)));
+        if (e > worst) worst = e;
+        if (e > double(tol) && first_bad_step < 0) first_bad_step = t;
+      }
+    }
+  }
+  char buf[96];
+  std::snprintf(buf, sizeof buf, " after %d steps (worst |diff| = %.3e)", steps, worst);
+  check::ok(first_bad_step < 0,
+            nm + ": EsotericPull matches TwoLattice through the outlet" + buf +
+            (first_bad_step >= 0 ? ", diverged at step " + std::to_string(first_bad_step) : ""));
+}
+
 int main(int argc, char** argv) {
   Kokkos::initialize(argc, argv);
   {
@@ -140,6 +214,14 @@ int main(int argc, char** argv) {
     cross_check<D2Q9,  ShiftedPopulations>(40);
     cross_check<D3Q27, RawPopulations>(20);
     cross_check<D3Q27, ShiftedPopulations>(20);
+
+    outlet_cross_check<D2Q9,  RawPopulations>    (NrmOutFree, "NrmOutFree", 40);
+    outlet_cross_check<D2Q9,  ShiftedPopulations>(NrmOutFree, "NrmOutFree", 40);
+    outlet_cross_check<D2Q9,  RawPopulations>    (NrmOutEq,   "NrmOutEq",   40);
+    outlet_cross_check<D2Q9,  RawPopulations>    (NrmOutXp,   "NrmOutXp",   40);
+    outlet_cross_check<D3Q27, RawPopulations>    (NrmOutFree, "NrmOutFree", 20);
+    outlet_cross_check<D3Q27, ShiftedPopulations>(NrmOutEq,   "NrmOutEq",   20);
+    outlet_cross_check<D3Q27, RawPopulations>    (NrmOutXp,   "NrmOutXp",   20);
   }
   const int r = check::report("streaming");
   Kokkos::finalize();

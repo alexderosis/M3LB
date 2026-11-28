@@ -8234,6 +8234,35 @@ itself rather than in the donor lookup. The identified fix is periodic lateral
 boundaries, the standard atmospheric arrangement, which deletes two of the four
 offending faces outright.
 
+\paragraph{The jet was the outlet, not the corner (2026-11-28).} Everything in
+this paragraph's two predecessors, and the solved-wind numbers in the next two
+subsections, was measured with a defect in \code{FluidSolver} that has since
+been fixed (\S\ref{sec:known}, item~\ref{lim:outletrev}). On a synthetic $800\times480\times200$~m
+block city with periodic laterals the ``jet'' covered \emph{every} node of the
+outlet plane at every height, not the edges, and an empty channel reproduced it
+--- so it was neither the buildings nor the corner. \code{NrmOutFree} read its
+donor inside the sweep, and under in-place streaming a donor that has already
+been processed hands back its post-collision set with every direction swapped.
+The outlet then held the donor's state reversed and rescaled, which reflects the
+outflow, and the whole domain pressurised until enough of it leaked out, at
+$\rho=(1/6+u/2)/(1/6-u/2)$: $1.2797$ predicted, $1.278$ measured at $u=0.0409$,
+against an imposed $1$. A second fault put the $3\times$ on the page:
+\code{macro\_kernel} reported the outlet's normal velocity from the inverted
+closure, which reads $u+(\rho/\rho_{\rm out}-1)(1+u)$ and gave $0.145$ for an
+imposed $0.041$. With both fixed, on the same block city at
+$\nu=8\,\mathrm{m^2s^{-1}}$: peak speed $46.3\to13.8\,\mathrm{m\,s^{-1}}$, now in
+the interior; whole-domain $\mathrm{rms}\,\nabla\!\cdot\!\uu$
+$4.34\times10^{-3}\to1.19\times10^{-4}$, against $1.11\times10^{-4}$ three cells
+clear of every face; stability margin $10\times\to376\times$; and the street-level
+wake, which the old outlet drew from $0.3$ to $10\,\mathrm{m\,s^{-1}}$ over the
+last $150$~m, now runs to the outlet undisturbed. \textbf{One new behaviour, not
+diagnosed:} the solve no longer settles. Its mean speed swings by $2$--$6\,\%$
+between $500$-step samples on the block city and by $0.2\,\%$ on the empty
+channel, so the $10^{-6}$ tolerance is never met and the run stops at
+\code{-flow-steps}. Whether that is an acoustic mode the reflecting outlet used to
+damp or shedding behind the $100$~m tower is not established. Manchester has not
+been re-run: its height field is not on this machine.
+
 \subsection{The same mode on a city, and the two things that stopped it}
 \label{sec:urbansolvedcity}
 
@@ -8326,7 +8355,11 @@ whole-domain figure is set by that edge and understates the interior by more
 than an order of magnitude: $16\times$ against $561\times$. Both are now
 printed, the run says so explicitly when they differ by more than a factor of
 three, and the warning stays on the whole-domain figure because only that one is
-a guarantee.
+a guarantee. \textbf{That inversion was the outlet defect of
+\S\ref{sec:known}, item~\ref{lim:outletrev}, not a property of a solved field:} with it fixed the
+block city's whole-domain and interior figures agree to $7\,\%$
+($1.19\times10^{-4}$ against $1.11\times10^{-4}$), and the worst divergence
+sits beside the tower rather than on a face.
 
 \paragraph{The diffusivity floor is a property of the prescribed profile.} This
 is what solving the wind buys, stated at the diffusivity that matters.
@@ -8340,7 +8373,9 @@ Two caveats stand. The field above is one flow-through time, not a converged
 urban wind --- three to five would be the usual requirement, and at the measured
 rate on this machine that is four to seven hours. And the outlet/top edge is
 still over-determined, so a plume must be kept clear of it. The prescribed wind
-therefore remains the default.
+therefore remains the default. (The second caveat is superseded: the edge was
+the outlet defect of \S\ref{sec:known}, item~\ref{lim:outletrev}. The first stands, and the fixed
+solve has a new one --- it does not settle.)
 
 \subsection{Coupling the wind, unsteadily}
 \label{sec:urbanunsteady}
@@ -8398,6 +8433,12 @@ needs a lower viscosity, and $\nu=4$ is where this configuration stops
 converging at all. \textbf{That is the gap: between the viscosity at which the
 solve survives and the viscosity at which the flow becomes unsteady, there is
 currently no overlap on this geometry.}
+
+\emph{Measured with the outlet defect of \S\ref{sec:known}, item~\ref{lim:outletrev}, and not to
+be relied on until re-run.} An outlet that reflects the outflow and pressurises
+the domain is a damper, and with it fixed the synthetic block city at the same
+$\nu=8$ no longer settles (\S\ref{sec:urbansolved}). Whether Manchester's crop
+now sheds at $\nu=8$, and whether $\nu=2$ and $4$ still go non-finite, are open.
 
 So this section demonstrates that the coupling MECHANISM works --- the flow
 advances with the scalar, the plume rides an instantaneous field, and $D=5$ is
@@ -9881,6 +9922,37 @@ reference, as above.
 Stated plainly, because each has been measured.
 
 \begin{enumerate}[leftmargin=1.4em,itemsep=4pt]
+\item \label{lim:outletrev}\textbf{Until 2026-11-28 every fluid outlet read its upstream neighbour
+  REVERSED, and results measured before then through an outlet are suspect.}
+  Esoteric Pull is in place: a node loads and stores the \emph{same} slots, so
+  a node that reads a \emph{neighbour's} populations inside the sweep gets the
+  neighbour's post-collision set with every direction swapped once the
+  neighbour has been processed. Four branches of \code{FluidSolver::run\_step}
+  read a neighbour --- \code{NrmOutFree} (the donor's whole distribution),
+  \code{NrmOutEq} (the upstream velocity), \code{NrmOutXp} (the upstream
+  tangential velocity) and the finite-difference corner --- and with the node
+  list in index order the neighbour went first whenever its index was lower,
+  which for \code{NrmOutXp} and \code{NrmOutEq}, fixed to $+x$ and reading
+  $x-1$, is always. So it was systematic, not a race: one thread and four gave
+  the same $\rho=1.278$ on an empty channel where the imposed value is $1$, and
+  the same channel with the wind mirrored, donor at the higher index, gave
+  $1.001$. The fix runs the reading nodes as a first pass, before anything has
+  been stored; \code{tests/test\_streaming.cpp} now cross-checks each outlet
+  code against \code{TwoLattice}, which reads and writes separate arrays, and
+  agrees to the last bit where the old code differed at the first step by
+  $2$--$3\times10^{-2}$ (\code{NrmOutFree}, \code{NrmOutEq}) and
+  $2$--$3\times10^{-3}$ (\code{NrmOutXp}). The outlet's \emph{reported} velocity
+  was separately wrong for \code{NrmOutFree}, from a closure \code{run\_step}
+  does not use (\S\ref{sec:urbansolved}). \texttt{GPU/} has no fluid outlet and
+  is unaffected. \textbf{Not re-measured, and to be read as predating the fix:}
+  the urban solved and coupled winds (\S\S\ref{sec:urbansolvedcity},
+  \ref{sec:urbanunsteady}); the aorta's diastolic outlet drive and its flow split
+  (item below); the square cylinder's outlet comparison, including the
+  $\mathrm{Re}=300$ \code{NrmOutXp} blow-up anchored on the outlet and the
+  $8.3\,\%$ mass source of \code{NrmOutEq}/\code{NrmOutFree} (item below); and
+  \code{channel3d}'s outlet treatments. Each has a mechanism of its own on
+  record and none is claimed to be this defect --- but each was measured
+  through it.
 \item \textbf{An on-node regularised fluid wall under a non-uniform body force
   diverged over $\sim10^5$ steps, and the mechanism is not diagnosed}
   (\S\ref{sec:ice-equilibrium}). With the density-anomaly force the first
@@ -10650,7 +10722,11 @@ the fitted rate is blamed on the scheme.
   perturbation. The flow split does not --- the branch end moves by
   $16$--$23\,\%$ from a change made $350$ voxels away, so the division of flow
   between branch vessels, which \S\ref{sec:aorta} calls an output of the
-  simulation, must not be quoted without that caveat.
+  simulation, must not be quoted without that caveat. \emph{All of this was
+  measured before item~\ref{lim:outletrev} was fixed.} A cap whose donor has the lower index read
+  it reversed, so the effect depended on each cap's orientation in memory ---
+  which a drive concentrated $80.5\,\%$ on one cap does not rule out. Re-measure
+  before attributing it to the imposed density.
 
 
 \item \textbf{The constant-pressure outlet cannot pass a vortex, and the
@@ -10688,6 +10764,11 @@ the fitted rate is blamed on the scheme.
   density restores $7\times10^{-8}$ mass conservation, after which all three
   outlets agree on $C_d$ to $0.008\,\%$. Use \code{NrmOutXp} for a steady
   outlet; it conserves mass unaided and is the more accurate closure.
+  \emph{All of this was measured before item~\ref{lim:outletrev} was fixed}, when
+  \code{NrmOutXp} imposed the upstream tangential velocity with its sign
+  reversed --- which is what a vortex leaving the domain is made of --- and
+  \code{NrmOutEq} imposed the whole upstream velocity reversed. The blow-up, the
+  mass source and the ranking of the three outlets all need re-measuring.
 
 \item \textbf{The magnetic volume penalisation injects $\nabla\!\cdot\!\bm{B}$, and
   in three dimensions it is about half the field's gradient.}

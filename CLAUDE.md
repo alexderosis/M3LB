@@ -700,6 +700,36 @@ These produce plausible, converged, wrong answers rather than crashes.
   it — the same case with and without a 1e-30 source, which gives 0.224 with the
   bug and exactly 0 without (`GPU/test/host_physics.cpp`). When a test for an
   in-place update passes, check that it would fail if the update streamed.
+- **UNDER ESOTERIC PULL, A NODE THAT READS A *NEIGHBOUR'S* POPULATIONS INSIDE
+  THE SWEEP GETS THEM REVERSED IF THE NEIGHBOUR WENT FIRST.** The scheme is in
+  place: a node loads and stores the SAME slots, which is why its own update is
+  race-free (the entry above) and exactly why reading another node's is not --
+  once that node has stored, its slots hold its post-collision set with every
+  direction swapped. In `FluidSolver::run_step` four branches read a neighbour
+  (`NrmOutFree`, `NrmOutEq`, `NrmOutXp`, the FD corner), and with the node list
+  in index order a lower-index neighbour always went first -- for `NrmOutXp`
+  and `NrmOutEq`, fixed to +x and reading x-1, that is EVERY node. So it was
+  systematic, not a race: 1 thread and 4 agree. Found 2026-11-28 through
+  `demonstrator/urban -mode solved`, whose "corner jet" was the whole outlet
+  plane: the outlet held its donor reversed, which reflects the outflow, and
+  the domain pressurised to `rho = (1/6 + u/2)/(1/6 - u/2)` -- 1.278 measured,
+  1.2797 predicted, against an imposed 1 -- while the same channel with the
+  wind mirrored (donor at the higher index) gave 1.001. The 3x outlet speed on
+  top of it was a second bug: `macro_kernel` reported `NrmOutFree`'s normal
+  velocity from a closure `run_step` does not use. **Fixed** by running the
+  reading nodes as a first pass (`reads_neighbour()`, `n_first_`); a new branch
+  that reads a neighbour must be added to `reads_neighbour()`.
+  `tests/test_streaming.cpp` part 3 is the instrument: TwoLattice reads and
+  writes separate arrays and cannot have the hazard, and each outlet code now
+  matches it to the bit where it differed by 1e-2 at step 0. Its part 2 had
+  Solid walls only, which never read a neighbour -- a cross-check of a scheme
+  is only as wide as the boundaries it runs. **Results measured through an
+  outlet before that date are suspect and NOT re-measured**: urban's solved and
+  coupled winds (including "nu = 8 converges, no shedding"; the fixed solve on
+  a block city no longer settles, cause undetermined), the aorta's diastolic
+  outlet drive, the square cylinder's outlet comparison and `channel3d`'s
+  outlet treatments. `doc/m3lb.tex` Known limitations item `lim:outletrev`
+  lists them. `GPU/` has no fluid outlet.
 - **"OUTSIDE THE FIELD" HAS TWO SPELLINGS, AND A GEOMETRY THAT USES THE OTHER
   ONE FALLS THROUGH.** `GPU/`'s outflow donor rule is "one step inward along
   every outward axis at once", so a face node takes its axis neighbour and a

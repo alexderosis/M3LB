@@ -414,31 +414,39 @@ int main(int argc, char** argv) {
     // scalar's lattice velocity and the two couple with no conversion. That is
     // the module composition the whole design is for.
     //
-    // *** INCOMPLETE. READ THIS BEFORE USING -mode solved. ***
-    //
     // The interior is right and is the point: three cells clear of every face,
     // div u falls from RMS 1.27e-3 (prescribed) to 2.12e-4, and the peak speed
     // is 8.8 m/s against a 7.7 m/s free stream -- a 14% speed-up over the
     // building, which is the physical result the prescribed profile cannot
     // produce at all.
     //
-    // The domain EDGES are not right. Where the pressure outlet meets the
-    // velocity-prescribed lateral and top faces, the corner is over-determined,
-    // and a jet forms along it: 31.6 m/s and div u of 9.5e-2, against 8.8 m/s
-    // and 7.0e-3 in the interior. Giving those edges the free stream (below)
-    // removed the inert-outflow-node warning but did NOT remove the jet, so the
-    // cause is the mixed condition itself and not the donor lookup.
+    // THE "EDGE JET" THIS BLOCK USED TO WARN ABOUT WAS THE OUTLET, AND IT IS
+    // FIXED (2026-11-28). It was blamed on an over-determined corner where the
+    // pressure outlet meets the velocity faces -- 31.6 m/s against 8.8 in the
+    // interior -- and periodic laterals were the identified cure. Both were
+    // wrong. On an 800 x 480 x 200 m block city with periodic laterals the jet
+    // covered EVERY node of the outlet plane at every height, and an empty
+    // channel reproduced it. Two defects in FluidSolver, both fixed:
+    //   * NrmOutFree read its donor inside the sweep, and under Esoteric Pull a
+    //     donor already processed hands back its post-collision set with every
+    //     direction swapped. The outlet held the donor's state REVERSED, which
+    //     reflects the outflow, and the whole domain pressurised until enough
+    //     leaked out, at rho = (1/6 + u/2)/(1/6 - u/2): 1.278 measured, 1.2797
+    //     predicted. It also drew the street-level wake from 0.3 to 10 m/s over
+    //     the last 150 m before the outlet.
+    //   * The reported outlet velocity came from a closure run_step does not
+    //     use, which read 0.145 for an imposed 0.041: the "46 m/s jet".
+    // Fixed, the same city at -visc 8 gives a peak of 13.8 m/s in the interior,
+    // a whole-domain RMS div u of 1.19e-4 against 4.34e-3, and a margin of 376x
+    // against 10x. FluidSolver's run_step banner has the mechanism.
     //
-    // The identified fix is periodic lateral boundaries -- the standard
-    // atmospheric setup, which deletes two of the four offending faces outright
-    // and leaves only the outlet/top edge. It is not done here because the
-    // Domain is shared with the scalar, for which periodic laterals mean a
-    // plume leaving one side re-enters the other, and that is a modelling
-    // decision rather than a bug fix.
-    //
-    // Until then: the field is usable away from the boundary, the plume must
-    // not be allowed to reach the outlet edges, and -mode prescribed remains
-    // the default.
+    // WHAT THE FIX COST: the solve no longer settles. Mean |u| swings 2-6%
+    // between probes on the block city (0.2% on an empty channel), so
+    // -flow-tol 1e-6 is never met and the loop below stops at -flow-steps.
+    // Whether that is an acoustic mode the reflecting outlet used to damp or
+    // shedding behind the tallest building is NOT established. Every solved and
+    // unsteady Manchester number in doc/m3lb.tex predates the fix and has not
+    // been re-run. -mode prescribed remains the default.
     // -mode unsteady is -mode solved that never stops solving: the flow is spun
     // up for -flow-steps and then advanced ONE STEP PER SCALAR STEP, so the
     // plume is carried by the instantaneous field rather than a frozen mean.
@@ -544,6 +552,10 @@ int main(int argc, char** argv) {
         // there, while the interior was meanwhile perfectly well behaved at
         // 9.1 m/s and 7.3e-3. Prescribing the undisturbed profile on the edges
         // is both defined and defensible -- they are far field by construction.
+        // (The jet it was meant to cure persisted because it was not a corner
+        // effect at all but the outlet reading its donor reversed -- see the
+        // block above. The free-stream edges are kept: they are still the
+        // well-posed choice.)
         const int faces = int(x == 0) + int(x == g.nx - 1) + int(z == g.nz - 1) +
                           (per_y ? 0 : int(y == 0) + int(y == g.ny - 1));
         if (faces > 1) return WS{NrmCorner, vx, vy, vz, Real(1)};
@@ -578,7 +590,9 @@ int main(int argc, char** argv) {
       });
 
       // Convergence on the mean speed. A residual on a single probe point would
-      // settle long before the wakes do.
+      // settle long before the wakes do. Since the outlet fix the mean swings
+      // by a few per cent and this tolerance is not reached; the loop then runs
+      // to -flow-steps, which is the honest outcome -- see the block above.
       const std::size_t probe = 500;
       double prev = 0.0;
       std::size_t used = 0;
@@ -755,16 +769,16 @@ int main(int argc, char** argv) {
                   "             vs RMS |div u| %.4e  ->  margin %.0fx   <- the test\n"
                   "             vs max |div u| %.4e  ->  margin %.1fx\n",
                   sc.D_lat(), damping, rms_div, margin, max_div, margin_max);
-      // A SOLVED WIND INVERTS WHICH NUMBER IS MISLEADING. For a prescribed
-      // field the whole-domain and interior rms agree to within 2% -- the error
-      // is spread through the city -- so the test above is the whole story. A
-      // solved field is divergence-free everywhere it is solved and carries its
-      // entire error at the boundary, so the whole-domain figure is set by the
-      // outlet/top edge and understates the interior by more than an order of
-      // magnitude. Manchester: 2.64e-3 whole-domain against 7.40e-5 interior,
-      // a margin of 16x against 561x. The plume is kept away from those edges
-      // anyway, so the interior number is the one it actually experiences --
-      // but only the first is a guarantee, so the warning stays on it.
+      // The interior figure is printed beside the whole-domain one so that a
+      // boundary artefact cannot pass for a bulk error, or hide one. It was
+      // added when a solved field read 2.64e-3 whole-domain against 7.40e-5
+      // interior on Manchester (a margin of 16x against 561x), which was taken
+      // to mean that a solved field carries its whole error at the outlet/top
+      // edge. That gap was the outlet defect described at the solved-wind block
+      // above: fixed, the block city reads 1.19e-4 against 1.11e-4, within 7%.
+      // So a large gap is now a symptom to chase, not a property of solving the
+      // wind. Only the whole-domain figure is a guarantee, so the warning stays
+      // on it.
       if (rms_int > 0) {
         const double margin_int = damping / rms_int;
         std::printf("             vs RMS interior %.4e  ->  margin %.0fx\n",

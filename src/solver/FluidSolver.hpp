@@ -48,7 +48,6 @@ class FluidSolver {
         spec_faces_("spec_faces", dom.n_padded),
         bc_tag_("bc_tag", dom.n_padded),
         bc_don_("bc_don", dom.n_padded),
-        bc_onrm_("bc_onrm", dom.n_padded),
         bc_unk_("bc_unk", dom.n_padded),
         bc_rho_("bc_rho", dom.n_padded),
         wall_u_("wall_u", 1, 4),
@@ -154,16 +153,48 @@ class FluidSolver {
   // streaming scheme bounces back implicitly. With an explicit scheme Solid
   // cells still have to be visited to write their reflected populations, so
   // they stay in the list.
+  //
+  // THE ORDER OF THE LIST IS NOW PART OF ITS MEANING. Nodes that read another
+  // node's populations inside the sweep come FIRST, and run_step launches them
+  // as a separate pass -- see reads_neighbour() and the banner above run_step
+  // for why. n_first_ is where that block ends.
   void rebuild_lists() {
-    std::vector<Index> act, wal;
+    std::vector<Index> first, act, wal;
     act.reserve(std::size_t(dom_.n_padded));
+    auto hn = Kokkos::create_mirror_view_and_copy(HostSpace{}, bc_nrm_);
     for (Index n = 0; n < dom_.n_padded; ++n) {
       const std::uint8_t fl = h_flags_(n);
       if (fl == Excluded) continue;
       if (fl == Solid && Streaming::implicit_bounce_back) continue;
-      act.push_back(n);
+      if (fl == RegWall && reads_neighbour(hn(n))) first.push_back(n);
+      else act.push_back(n);
       if (fl == RegWall) wal.push_back(n);
     }
+    n_first_ = Index(first.size());
+    act.insert(act.begin(), first.begin(), first.end());
+
+    // A first-pass node whose own read target is ALSO a first-pass node gets
+    // whichever state the scheduler leaves it, which is the defect this order
+    // exists to remove. NrmOutFree cannot hit it -- its donor must be Fluid,
+    // see the donor lookup -- and NrmCorner reads populations only at non-wall
+    // neighbours. NrmOutEq and NrmOutXp read along -x, one and two cells, so
+    // an outlet built with a corner or another outlet just upstream would; say
+    // so rather than leave it to be found in a result.
+    Index clash = 0;
+    for (Index n : first) {
+      const std::uint8_t c = hn(n);
+      if (c != NrmOutEq && c != NrmOutXp) continue;
+      Index px, py, pz; dom_.coords(n, px, py, pz);
+      const Index x = px - dom_.hx, y = py - dom_.hy, z = pz - dom_.hz;
+      for (Index k = 1; k <= 2 && x - k >= 0; ++k) {
+        const Index m = dom_.id(x - k, y, z);
+        if (h_flags_(m) == RegWall && reads_neighbour(hn(m))) { ++clash; break; }
+      }
+    }
+    if (clash)
+      std::printf("  [walls] %d outlet node(s) read an upstream node that itself reads a\n"
+                  "          neighbour; the order between them is undefined\n", int(clash));
+
     n_active_ = Index(act.size());
     n_walls_  = Index(wal.size());
     active_ = View1D<Index>("active", std::max<std::size_t>(1, act.size()));
@@ -174,6 +205,19 @@ class FluidSolver {
     for (std::size_t i = 0; i < wal.size(); ++i) hw(i) = wal[i];
     Kokkos::deep_copy(active_, ha);
     Kokkos::deep_copy(walls_, hw);
+  }
+
+  // The wall codes whose branch in run_step loads ANOTHER node's populations:
+  // NrmOutFree (the donor's whole distribution), NrmOutEq (the upstream
+  // velocity), NrmOutXp (the upstream tangential velocity) and NrmCorner (the
+  // finite-difference stress, when set_fd_corners is on -- included either way,
+  // since the setter may be called after the lists are built and the cost of a
+  // corner in the first pass is nothing). A new branch that reads a neighbour
+  // MUST be added here, and the TwoLattice cross-check in
+  // tests/test_streaming.cpp is what will say so if it is not.
+  static constexpr bool reads_neighbour(std::uint8_t code) {
+    return code == NrmOutFree || code == NrmOutEq || code == NrmOutXp ||
+           code == NrmCorner;
   }
 
   Index active_count() const { return n_active_; }
@@ -480,10 +524,8 @@ class FluidSolver {
     // the condition a no-op there rather than reading a solid node's garbage.
     {
       auto h_don = Kokkos::create_mirror_view(bc_don_);
-      auto h_onrm = Kokkos::create_mirror_view(bc_onrm_);
       const int dirs[6][3] = {{-1,0,0},{1,0,0},{0,-1,0},{0,1,0},{0,0,-1},{0,0,1}};
-      const std::uint8_t codes[6] = {NrmXm, NrmXp, NrmYm, NrmYp, NrmZm, NrmZp};
-      for (Index n = 0; n < dom_.n_padded; ++n) { h_don(n) = n; h_onrm(n) = NrmNone; }
+      for (Index n = 0; n < dom_.n_padded; ++n) h_don(n) = n;
       Index degenerate = 0;
       for (Index z = 0; z < dom_.nz; ++z)
         for (Index y = 0; y < dom_.ny; ++y)
@@ -509,7 +551,7 @@ class FluidSolver {
                   rz < 0 || rz >= dom_.nz) continue;
               const Index m = dom_.id(rx, ry, rz);
               if (h_flags_(m) != Fluid) continue;
-              best = k; h_don(n) = m; h_onrm(n) = codes[k];
+              best = k; h_don(n) = m;
               break;
             }
             if (best < 0) ++degenerate;
@@ -518,7 +560,6 @@ class FluidSolver {
         std::printf("  [walls] %d outflow node(s) have no fluid neighbour and are inert\n",
                     int(degenerate));
       Kokkos::deep_copy(bc_don_, h_don);
-      Kokkos::deep_copy(bc_onrm_, h_onrm);
     }
 
     if (table.size() > std::size_t(std::numeric_limits<std::uint16_t>::max()))
@@ -718,7 +759,7 @@ class FluidSolver {
     auto bc_nrm = bc_nrm_; auto bc_tag = bc_tag_; auto wall_u = wall_u_;
     auto wall_un = wall_un_; const bool un_on = wall_un_on_; const Real un_s = wall_un_scale_;
     auto spec_nrm = spec_nrm_; auto spec_faces = spec_faces_;
-    auto bc_rho = bc_rho_; auto bc_unk = bc_unk_; auto bc_don = bc_don_; auto bc_onrm = bc_onrm_;
+    auto bc_rho = bc_rho_; auto bc_unk = bc_unk_; auto bc_don = bc_don_;
     const bool fd_corners = fd_corners_ && has_shear_omega<Collision>;
     const bool force_bc   = force_bc_;
     const int  out_order  = out_order_;
@@ -728,7 +769,35 @@ class FluidSolver {
     [[maybe_unused]] auto uy  = uy_;  [[maybe_unused]] auto uz = uz_;
 
     auto active = active_;
-    Kokkos::parallel_for("stream_collide", Range(0, n_active_), KOKKOS_LAMBDA(Index ai) {
+    // TWO PASSES OVER ONE KERNEL, because Esoteric Pull is IN PLACE: a node
+    // loads and stores the SAME slots. That is what makes the scheme
+    // race-free for a node reading its own populations, and it is exactly what
+    // breaks a node reading a NEIGHBOUR's: once the neighbour has been
+    // processed, its slots hold its POST-collision set with every direction
+    // swapped, and reading them as its incoming set returns the neighbour's
+    // state with the velocity reversed.
+    //
+    // Four branches below read a neighbour -- NrmOutFree, NrmOutEq, NrmOutXp
+    // and the FD corner (reads_neighbour()) -- and with the list in index
+    // order the neighbour is processed first whenever it has the lower index,
+    // which for NrmOutXp and NrmOutEq (fixed to +x, reading x-1) is ALWAYS.
+    // So this was not a race but a systematic error, identical on one thread
+    // and four. Measured 2026-11-28 on demonstrator/urban's solved wind, an
+    // empty 160x24x40 channel with a log-law inlet and NrmOutFree at +x: the
+    // outlet held the donor's state reversed and rescaled, which reflects the
+    // outflow, and the WHOLE DOMAIN pressurised until enough leaked out, at
+    // rho = (1/6 + u/2)/(1/6 - u/2): predicted 1.2797, measured 1.278 against
+    // an imposed 1. The same problem with the wind mirrored, outlet at x = 0
+    // and donor at the HIGHER index, gave 1.001. On a block city the outlet
+    // drew the street-level wake from 0.3 to 10 m/s over the last 150 m.
+    //
+    // Running the readers first fixes all four at once: nothing has been
+    // stored when they read, so they see the pre-collision state TwoLattice
+    // would give them, and what they store lands only in their own slots,
+    // which no second-pass node reads. tests/test_streaming.cpp checks it
+    // against TwoLattice for each outlet code. A FIRST-pass node reading
+    // another first-pass node is not covered, and rebuild_lists() warns.
+    const auto sweep = KOKKOS_LAMBDA(Index ai) {
       const Index n = active(ai);
       const std::uint8_t flag = flags(n);
       // The list already excludes both of these. The tests are KEPT anyway, as
@@ -859,6 +928,13 @@ class FluidSolver {
           // non-equilibrium stress, and rescale it to the imposed density. That
           // is zero-gradient on the shape of the distribution and Dirichlet on
           // the pressure, which anchors rho without over-specifying anything.
+          //
+          // BOTH TRIALS PREDATE 2026-11-28. The first imposed the donor
+          // velocity read in this sweep, so it ran with that velocity REVERSED
+          // (see the banner above the sweep) and its failure says nothing about
+          // the closure. The second took its normal velocity from this node's
+          // own populations, but whether it read the donor for anything else is
+          // not recorded. Neither has been re-tried.
           const Index src = bc_don(n);
           Neighbours<L> nbu;
           d.template fill_neighbours<L, NF, NS>(src, nbu);
@@ -1034,7 +1110,10 @@ class FluidSolver {
         rho(n) = Collision::density(m);
         ux(n) = m.ux; uy(n) = m.uy; uz(n) = m.uz;
       }
-    });
+    };
+    if (n_first_ > 0)
+      Kokkos::parallel_for("stream_collide_readers", Range(0, n_first_), sweep);
+    Kokkos::parallel_for("stream_collide", Range(n_first_, n_active_), sweep);
   }
 
   //----------------------------------------------------------------------------
@@ -1045,7 +1124,7 @@ class FluidSolver {
     const Domain d  = dom_;
     auto flags = flags_;
     auto bc_nrm = bc_nrm_; auto bc_tag = bc_tag_; auto spec_faces = spec_faces_;
-    auto bc_rho = bc_rho_; auto wall_u = wall_u_; auto bc_don = bc_don_; auto bc_onrm = bc_onrm_;
+    auto bc_rho = bc_rho_; auto wall_u = wall_u_; auto bc_don = bc_don_;
     auto wall_un = wall_un_; const bool un_on = wall_un_on_; const Real un_s = wall_un_scale_;
     const Real out_rho = outflow_rho_;
     const int out_order = out_order_;
@@ -1098,8 +1177,17 @@ class FluidSolver {
                       un_on ? un_s * wall_un(n, 2) : wall_u(tg, 2)};
         Real rw;
         if (code == NrmOutFree) {
+          // Mirrors run_step's NrmOutFree branch, which is the source of truth:
+          // the donor's whole distribution rescaled to out_rho, so the node
+          // carries the DONOR'S velocity and the imposed density. This used to
+          // report the normal component from the inverted closure,
+          // normal_velocity(fw), the closure run_step's banner says was tried
+          // for this code and abandoned. That reading is u + (rho/out_rho - 1)
+          // (1 + u), so it is right only where the interior density equals the
+          // imposed one: on demonstrator/urban, with the domain pressurised to
+          // 1.278 by the reversal in run_step, it read 0.145 for an imposed
+          // 0.041 and put a 46 m/s "jet" on every outlet node (2026-11-28).
           rw = out_rho;
-          int onr[3]; normal_of(bc_onrm(n), onr);
           const Index src = bc_don(n);
           Neighbours<L> nbu;
           d.template fill_neighbours<L, NF, NS>(src, nbu);
@@ -1114,10 +1202,7 @@ class FluidSolver {
             for (int a = 0; a < 3; ++a) m4[a] += g[i] * Real(cvel<L>(i, a));
           }
           const Real ir = (sm > Real(0)) ? Real(1) / sm : Real(0);
-          const Real un = BC::normal_velocity(fw, onr, rw);
-          Real utn = Real(0);
-          for (int a = 0; a < 3; ++a) utn += m4[a] * ir * Real(onr[a]);
-          for (int a = 0; a < 3; ++a) uw[a] = m4[a] * ir + (un - utn) * Real(onr[a]);
+          for (int a = 0; a < 3; ++a) uw[a] = m4[a] * ir;
         } else if (code == NrmOutEq) {
           // Mirrors the equilibrium-outlet branch of run_step: rho imposed and
           // the velocity taken wholesale from the upstream neighbour, so what
@@ -1277,10 +1362,6 @@ class FluidSolver {
   // A voxelised cap has no axis normal, so the donor is found per node from the
   // geometry rather than implied by a face code.
   View1D<Index>         bc_don_;
-  // For NrmOutFree: the axis face code of the node's own outward normal. A
-  // voxelised cap is a staircase of axis-aligned faces, so each node HAS an
-  // exact axis normal even though the cap as a whole does not.
-  View1D<std::uint8_t>  bc_onrm_;
   View1D<std::uint32_t> bc_unk_;
   View1D<Real>         bc_rho_;
   bool                 has_corners_ = false;
@@ -1344,6 +1425,7 @@ class FluidSolver {
   View1D<Index>        active_;      // cells stream_collide must visit
   View1D<Index>        walls_;       // RegWall cells only
   Index                n_active_ = 0, n_walls_ = 0;
+  Index                n_first_ = 0;  // active_[0, n_first_) read a neighbour
   std::size_t          n_wall_states_ = 0;
   HostView1D<std::uint8_t> h_flags_;
   View1D<Real> rho_, ux_, uy_, uz_;

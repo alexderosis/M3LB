@@ -138,6 +138,13 @@ enum NormalCode : std::uint8_t {
   // instability, though the blow-up coordinates read like one until the size of
   // the bad region was checked. Prefer NrmOutXp for a steady outlet; reach for
   // this one when vortices have to leave the domain.
+  //
+  // THAT MEASUREMENT PREDATES 2026-11-28, when FluidSolver's run_step stopped
+  // reading the upstream neighbour REVERSED (its banner has the mechanism).
+  // Until then NrmOutXp imposed the upstream TANGENTIAL velocity with its sign
+  // flipped -- which is what a vortex leaving the domain is made of -- and this
+  // code imposed the whole upstream velocity flipped. The blow-up and the
+  // preference above have not been re-measured.
   NrmOutEq = 10,
 };
 
