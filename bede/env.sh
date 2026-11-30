@@ -24,6 +24,12 @@
 # The Kokkos install lives BESIDE the checkout, not in it, so that deleting or
 # re-cloning the repository does not cost the Kokkos build. Override with
 # BEDE_KOKKOS.
+#
+# CMAKE. Kokkos 5 needs CMake 3.22 or newer (its cmake_minimum_required), and
+# Bede's docs give 3.20.2 as the aarch64 default and a 3.18.4 module on ppc64le.
+# build.sh fetches Kitware's binary BESIDE the checkout when the system one is
+# too old; it is put on PATH here, so that the job scripts' `cmake --build` runs
+# the same cmake that configured the tree.
 
 ROOT=${ROOT:-${M3LB_ROOT:-$PWD}}
 KV=$(sed -n 's/^set(LBM_KOKKOS_VERSION "\([0-9.]*\)".*/\1/p' "$ROOT/CMakeLists.txt")
@@ -49,6 +55,15 @@ case "$(uname -m)" in
 esac
 
 BEDE_KOKKOS=${BEDE_KOKKOS:-$(dirname "$ROOT")/kokkos-$KV-cuda-$BEDE_ARCH}
+
+BEDE_CMAKE_VERSION=3.31.6
+BEDE_CMAKE_DIR=$(dirname "$ROOT")/cmake-$BEDE_CMAKE_VERSION-linux-$(uname -m)
+[ -x "$BEDE_CMAKE_DIR/bin/cmake" ] && export PATH="$BEDE_CMAKE_DIR/bin:$PATH"
+bede_cmake_version() { cmake --version 2>/dev/null | sed -n 's/^cmake version \([0-9.]*\).*/\1/p'; }
+bede_cmake_ok() {
+  local v; v=$(bede_cmake_version)
+  [ -n "$v" ] && [ "$(printf '%s\n' 3.22 "$v" | sort -V | head -1)" = 3.22 ]
+}
 
 # `module` is a shell function defined by the login profile. A script started as
 # `bash bede/build.sh` from a login shell may not inherit it; initialise it here
@@ -79,4 +94,4 @@ fi
 if [ "${GCC_MAJOR:-0}" -lt 10 ]; then
   echo "bede/env.sh: g++ $GCC_MAJOR is too old for C++20; load a gcc >= 10 module" >&2; return 1
 fi
-echo "bede: $BEDE_KIND ($(uname -m)), Kokkos $KV arch $BEDE_ARCH, CUDA $CUDA_MAJOR, g++ $GCC_MAJOR, modules: $BEDE_MODULES"
+echo "bede: $BEDE_KIND ($(uname -m)), Kokkos $KV arch $BEDE_ARCH, CUDA $CUDA_MAJOR, g++ $GCC_MAJOR, cmake $(bede_cmake_version), modules: $BEDE_MODULES"

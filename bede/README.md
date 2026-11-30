@@ -52,8 +52,11 @@ limits are documented.
 ssh bede.dur.ac.uk          # the first login sets up MFA
 cd /nobackup/projects/<project>
 mkdir -p $USER && cd $USER
-git clone https://github.com/alexderosis/M3LB.git
+git clone -b mhd https://github.com/alexderosis/M3LB.git
 ```
+
+**`-b mhd` matters**: GitHub's default branch is `main`, which has no `bede/`
+directory and not the outlet fix of 2026-11-28.
 
 Work in `/nobackup/projects/<project>`: fast Lustre, no quota, **not backed
 up**. Home and `/projects/<project>` are 20 GB each. Treat the checkout as a
@@ -61,18 +64,27 @@ build directory that happens to contain a git clone; the copy that matters is
 on GitHub, and results you want to keep come back to the laptop.
 
 **No internet?** The docs do not say whether login nodes reach GitHub.
-`build.sh` clones Kokkos itself; if that fails it stops and prints the path it
-wanted. On the laptop:
+`build.sh` downloads two things from it -- Kokkos, and on GH200 a CMake if the
+system one is older than the 3.22 Kokkos 5 requires (the docs give 3.20.2) --
+and if either download fails it stops and prints the path it wanted. On the
+laptop:
 
 ```bash
 git clone --depth 1 -b 5.2.1 https://github.com/kokkos/kokkos.git kokkos-5.2.1-src
 ```
 
 ```bash
-rsync -a kokkos-5.2.1-src bede.dur.ac.uk:/nobackup/projects/<project>/$USER/
+curl -fLO https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-aarch64.tar.gz
 ```
 
-The version must match `LBM_KOKKOS_VERSION` in `CMakeLists.txt`.
+```bash
+rsync -a kokkos-5.2.1-src cmake-3.31.6-linux-aarch64.tar.gz bede.dur.ac.uk:/nobackup/projects/<project>/$USER/
+```
+
+The Kokkos version must match `LBM_KOKKOS_VERSION` in `CMakeLists.txt`; the
+CMake tarball is checked against Kitware's SHA-256 before it is unpacked. On
+ppc64le Kitware ships no binary, so there a newer CMake has to come from
+`module avail cmake` (the docs list only 3.18.4) and go into `BEDE_MODULES`.
 
 ---
 
@@ -81,8 +93,11 @@ The version must match `LBM_KOKKOS_VERSION` in `CMakeLists.txt`.
 GH200, from a Bede login node:
 
 ```bash
-ghlogin -A <project> -c 16 --time 2:00:00
+ghlogin -A <project> -c 8 --mem 32G --time 3:00:00
 ```
+
+Give `--mem` explicitly: the docs say ghlogin's default is 16 GB in one
+sentence and 1 GB in the next.
 
 ```bash
 cd /nobackup/projects/<project>/$USER/M3LB && bash bede/build.sh

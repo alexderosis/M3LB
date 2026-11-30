@@ -4,8 +4,10 @@
 #  the two targets the verify job needs (urban, test_streaming).
 #
 #  Run it on a node of the architecture you will RUN on:
-#      GH200 (aarch64):  ghlogin -A <project> -c 16 --time 2:00:00
+#      GH200 (aarch64):  ghlogin -A <project> -c 8 --mem 32G --time 3:00:00
 #                        bash bede/build.sh
+#      (--mem explicitly: Bede's docs give ghlogin's default memory as 16 GB in
+#      one sentence and 1 GB in the next, and nvcc on this tree wants several.)
 #      V100 (ppc64le):   on login1/login2 (bede.dur.ac.uk)
 #                        BEDE_MODULES="<gcc module> <cuda 12 module>" bash bede/build.sh
 #  More targets:  bash bede/build.sh poiseuille regularized ...
@@ -37,6 +39,36 @@ source bede/env.sh
 
 JOBS=${JOBS:-$(nproc)}
 export LD_LIBRARY_PATH=/usr/lib64:${CUDA_HOME:+$CUDA_HOME/lib64/stubs:}${LD_LIBRARY_PATH:-}
+
+#---- 0. CMake >= 3.22, which Kokkos 5 requires ------------------------------
+# env.sh has already put a previously fetched copy on PATH. Kitware ships Linux
+# binaries for aarch64 but not for ppc64le, so on the V100 side the only fix is
+# a newer module.
+if ! bede_cmake_ok; then
+  if [ "$BEDE_KIND" != gh ]; then
+    echo "cmake $(bede_cmake_version) is older than 3.22, which Kokkos $KV requires, and" >&2
+    echo "Kitware ships no ppc64le binary: find a newer one with  module avail cmake" >&2
+    echo "and add it to BEDE_MODULES." >&2
+    exit 1
+  fi
+  TGZ=$BEDE_CMAKE_DIR.tar.gz
+  if [ ! -f "$TGZ" ]; then
+    echo "== cmake $(bede_cmake_version) is older than 3.22; fetching CMake $BEDE_CMAKE_VERSION"
+    if ! curl -fL -o "$TGZ" "https://github.com/Kitware/CMake/releases/download/v$BEDE_CMAKE_VERSION/$(basename "$BEDE_CMAKE_DIR").tar.gz"; then
+      rm -f "$TGZ"
+      echo "Could not download CMake. Copy $(basename "$TGZ") to $TGZ" >&2
+      echo "(see bede/README.md, 'No internet'), then re-run." >&2
+      exit 1
+    fi
+  fi
+  # Kitware's published SHA-256 for this file (cmake-3.31.6-SHA-256.txt).
+  echo "b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e  $TGZ" | sha256sum -c - \
+    || { echo "checksum mismatch: delete $TGZ and re-run" >&2; exit 1; }
+  tar -xzf "$TGZ" -C "$(dirname "$BEDE_CMAKE_DIR")"
+  export PATH="$BEDE_CMAKE_DIR/bin:$PATH"
+  bede_cmake_ok || { echo "cmake on PATH is still $(bede_cmake_version) after unpacking $BEDE_CMAKE_DIR" >&2; exit 1; }
+  echo "== using $(command -v cmake), version $(bede_cmake_version)"
+fi
 
 #---- 1. Kokkos, once per architecture ----------------------------------------
 if [ ! -x "$BEDE_KOKKOS/bin/nvcc_wrapper" ]; then
