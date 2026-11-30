@@ -1,0 +1,99 @@
+
+Urban pollutant dispersion   D3Q7   FP64
+======================================================================
+
+  geometry: 160 x 96 x 40 = 614400 cells at 5.00 m  (800 x 480 x 200 m)
+    synthetic block city (tools/block_city.py)
+    solid 27776 (4.52%)   tallest column 100.0 m of 200.0 m modelled
+
+  wind:  log law, u_ref 5.0 m/s at 10 m, z0 1.00 m, bearing 270 deg
+         u* = 0.855 m/s, peak 11.06 m/s at 200 m
+  top:   LID -- zero gradient, so nothing escapes upward (-top open to change)
+  scale: dt 0.0226 s, tau 0.5181, D 5.00 m2/s, max |u| 0.050 lattice
+
+  lateral: PERIODIC in y. The domain is an infinite strip across the
+           wind: the city repeats every 480 m and a plume drifting
+           sideways out of one edge re-enters at the other.
+           Seam: 0 of 160 columns disagree in height, worst 0.0 m.
+
+  SOLVING the wind: D3Q27 TRT, nu 8.00 m2/s -> nu_lat 7.234e-03, tau+ 0.521703, Lambda 3/16
+       steps         mean |u|     rel change
+  --------------------------------------------
+         500   4.48467074e-02      1.000e+00
+        1000   4.24309488e-02      5.693e-02
+        1500   4.31983164e-02      1.776e-02
+        2000   4.34729727e-02      6.318e-03
+        2500   4.21174299e-02      3.218e-02
+        3000   4.45339228e-02      5.426e-02
+        3500   4.14555871e-02      7.426e-02
+        4000   4.43530285e-02      6.533e-02
+        4500   4.22240269e-02      5.042e-02
+        5000   4.34273210e-02      2.771e-02
+        5500   4.30398559e-02      9.002e-03
+        6000   4.26602806e-02      8.898e-03
+        6500   4.37257000e-02      2.437e-02
+        7000   4.21685477e-02      3.693e-02
+        7500   4.38943088e-02      3.932e-02
+        8000   4.23680397e-02      3.602e-02
+        8500   4.34619547e-02      2.517e-02
+        9000   4.28651579e-02      1.392e-02
+        9500   4.29607172e-02      2.224e-03
+       10000   4.33194459e-02      8.281e-03
+       10500   4.25863371e-02      1.721e-02
+       11000   4.35330070e-02      2.175e-02
+       11500   4.25770660e-02      2.245e-02
+       12000   4.33819288e-02      1.855e-02
+       12500   4.28225469e-02      1.306e-02
+       13000   4.30907511e-02      6.224e-03
+       13500   4.31192086e-02      6.600e-04
+       14000   4.28297849e-02      6.758e-03
+       14500   4.32995897e-02      1.085e-02
+       15000   4.27517078e-02      1.282e-02
+       15500   4.32809911e-02      1.223e-02
+       16000   4.28507272e-02      1.004e-02
+       16500   4.31262854e-02      6.390e-03
+       17000   4.30252709e-02      2.348e-03
+       17500   4.29590738e-02      1.541e-03
+       18000   4.31603814e-02      4.664e-03
+       18500   4.28716694e-02      6.734e-03
+       19000   4.31900010e-02      7.370e-03
+       19500   4.28989519e-02      6.785e-03
+       20000   4.31213019e-02      5.156e-03
+  flow:   20000 steps, 398.4 s stepping (30.8 MLUPS) + 0.4 s probing
+  solved: peak |u| 0.0626 lattice = 13.84 m/s
+
+  div u:  RMS 1.143e-04 (max 1.062e-02) over 552704 open cells
+  div u:  RMS 4.861e-04 (max 1.062e-02) over 15936 wall-adjacent cells
+          a divergence-free field gives 0. This is the error the
+          wind injects into CONCENTRATION, and no mass budget sees it.
+          worst at (43,56,18)  (interior)
+  div u:  RMS 1.108e-04 (max 1.062e-02) over 508544 cells 3 clear of every face
+          peak |u| there 0.0626 lattice = 13.84 m/s
+
+  stability: D_lat 0.00452, damping 0.0446
+             vs RMS |div u| 1.1429e-04  ->  margin 390x   <- the test
+             vs max |div u| 1.0616e-02  ->  margin 4.2x
+             vs RMS interior 1.1083e-04  ->  margin 403x
+
+  source: cell (30,48,1) r=2 over 96 open cells, 1 units/s at z = 7.5 m
+  run:    1.0 min = 2653 steps, frame every 2653 steps
+
+      t (s)    in domain     injected   retained  in fluid      min C       dM/dt
+  --------------------------------------------------------------------------------
+        0.0   0.0000e+00   0.0000e+00       0.0%      0.0%   0.00e+00   0.000e+00
+       60.0   5.9978e+01   5.9978e+01     100.0%     94.8%  -1.31e-04   1.000e+00
+
+  2653 steps in 6.1 s wall  (265.6 MLUPS), 2 frames in runs/bede_ref/fast_20000/
+
+  "retained" is the fraction of the release still inside the domain,
+  summed over the WHOLE lattice. It is NOT a conservation check: the
+  outflow condition prescribes its cells, so what left is injected minus
+  retained by construction. What it does show is when the plume reaches
+  steady state -- dM/dt -> 0.
+
+  "in fluid" is how much of that total the macroscopic field sees. The
+  rest is sitting in slots owned by walls, in flight for one step, and it
+  is the plotted field that is missing it -- not the solver. The fraction
+  is set by wall area and by the advective flux into walls; see
+  validation/scalar_mass.cpp, which measures it against an exact answer.
+

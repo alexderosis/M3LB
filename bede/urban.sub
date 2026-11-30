@@ -1,0 +1,78 @@
+#!/bin/bash --login
+#==============================================================================
+#  A production run of demonstrator/urban on one Bede GPU, or an array of them.
+#  Only after bede/verify.sub has PASSED on the same architecture.
+#
+#  Everything is set from the environment, so the file is not edited per run:
+#      GEOM       height-field prefix (tools/osm_city.py output), REQUIRED
+#      BEARINGS   wind bearings, one per array element      default "270"
+#      MODE       solved | unsteady                          default solved
+#      VISC       effective viscosity, m^2/s                 default 8
+#      FLOW_STEPS wind-solve steps                           default 100000
+#      DIFF       turbulent diffusivity of the scalar        default 5
+#      MINUTES    physical time of the release               default 20
+#      EXTRA      any further urban flags, e.g. "-src 200 200 1 -top open"
+#  e.g., four bearings over Manchester on GH200, from inside ghlogin:
+#      GEOM=geom/mcr BEARINGS="240 250 260 270" \
+#          sbatch -A <project> -p gh --array=0-3 --time=6:00:00 bede/urban.sub
+#  V100: the same from a login node with BEDE_MODULES set and -p gpu.
+#
+#  FOUR THINGS TO KNOW BEFORE SPENDING THE HOURS.
+#  * -flow-tol 0 IS DELIBERATE. Since the outlet fix of 2026-11-28 the solved
+#    wind does not settle -- its mean speed swings 2-6 % on the block city --
+#    so a tolerance is never met and FLOW_STEPS decides the length either way.
+#    Fixing it makes the length a choice rather than an accident.
+#  * NO CHECKPOINT. urban cannot restart, and gpu and gh cap a job at 48 h.
+#    Size FLOW_STEPS from the MLUPS verify.sub printed.
+#  * ONE GPU PER RUN. There is no MPI in this tree; a second GPU buys a second
+#    run (another bearing, another viscosity), not a faster one.
+#  * MEMORY is about 400 B a cell in FP64 (FluidSolver's D3Q27 arrays and
+#    lists, the D3Q7 scalar, urban's velocity copies). 9.6 M cells -- Manchester
+#    at 5 m -- is about 4 GB; a 32 GB V100 tops out near 75 M cells, a 96 GB
+#    H100 near 230 M. Estimated from the allocations, not measured on a device.
+#  And with -lateral periodic (set below) keep the wind near the x axis: a
+#  cross-wind component carries the flow through the seam where the city wraps,
+#  which urban warns about.
+#==============================================================================
+#SBATCH --nodes=1
+#SBATCH --gres=gpu:1
+#SBATCH --time=12:00:00
+#SBATCH --job-name=m3lb_urban
+#SBATCH --output=urban-%A_%a.log
+
+set -euo pipefail
+ROOT=${M3LB_ROOT:-$SLURM_SUBMIT_DIR}
+if [ ! -f "$ROOT/bede/env.sh" ]; then
+  echo "ERROR: no bede/env.sh under $ROOT -- submit from the repo root, or set M3LB_ROOT" >&2
+  exit 1
+fi
+cd "$ROOT"
+# shellcheck source=bede/env.sh
+source bede/env.sh
+
+: "${GEOM:?set GEOM to a height-field prefix, e.g. GEOM=geom/mcr}"
+if [ ! -f "${GEOM}_heights.npy" ] || [ ! -f "${GEOM}_meta.json" ]; then
+  echo "ERROR: ${GEOM}_heights.npy / ${GEOM}_meta.json not found" >&2; exit 1
+fi
+read -r -a bearings <<< "${BEARINGS:-270}"
+i=${SLURM_ARRAY_TASK_ID:-0}
+if [ "$i" -ge "${#bearings[@]}" ]; then
+  echo "ERROR: array index $i but only ${#bearings[@]} bearing(s): ${bearings[*]}" >&2; exit 1
+fi
+B=${bearings[$i]}
+
+OUT="$ROOT/runs/urban/$(basename "$GEOM")_b${B}_${SLURM_ARRAY_JOB_ID:-$SLURM_JOB_ID}"
+mkdir -p "$OUT/vtk"
+args=(-geom "$GEOM" -out "$OUT/vtk" -mode "${MODE:-solved}" -lateral periodic
+      -bearing "$B" -visc "${VISC:-8}" -flow-steps "${FLOW_STEPS:-100000}" -flow-tol 0
+      -diff "${DIFF:-5}" -minutes "${MINUTES:-20}" -wind-out "$OUT/wind.vtk")
+read -r -a extra <<< "${EXTRA:-}"
+
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
+echo "commit $(git rev-parse --short HEAD), bearing $B, output $OUT"
+# ${extra[@]+...} rather than "${extra[@]}": an EMPTY array under set -u is an
+# "unbound variable" error in bash before 4.4, and the cost of not caring which
+# bash a node has is one idiom.
+echo "urban ${args[*]} ${extra[*]+${extra[*]}}" | tee "$OUT/command.txt"
+"$BEDE_BUILD/demonstrator/urban" "${args[@]}" ${extra[@]+"${extra[@]}"} > "$OUT/run.log" 2>&1
+grep -E "flow: |solved: peak|margin|steps in" "$OUT/run.log" || true

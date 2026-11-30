@@ -65,6 +65,15 @@ cd GPU && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DLBM_GPU_ARCH=75
 cmake --build build -j4          # 75 = T4/Turing, 80 = A100, 90 = Hopper
 ```
 
+**The Kokkos tree on a GPU cluster (Bede, N8 CIR): `bede/README.md`.** It is
+the only route for `demonstrator/urban`, since `GPU/` has no fluid outlet. Kokkos
+cannot come from the project's FetchContent for CUDA -- it wants its own
+`nvcc_wrapper` as the compiler before it exists -- so `bede/build.sh` installs
+Kokkos once per architecture and configures against it (GH200 = aarch64
+`HOPPER90`, V100 = ppc64le `VOLTA70`; a binary for one does not run on the
+other). `bede/verify.sub` gates the device against laptop FP64 logs in
+`results/R_urban_gpu/` before any `bede/urban.sub` production run.
+
 ---
 
 ## Choosing a solver

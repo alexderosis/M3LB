@@ -598,8 +598,18 @@ int main(int argc, char** argv) {
       std::size_t used = 0;
       std::printf("  %10s %16s %14s\n", "steps", "mean |u|", "rel change");
       std::printf("  %s\n", std::string(44, '-').c_str());
+      // Stepping and probing are timed apart. On a GPU they are different
+      // machines: the steps run on the device, while every probe copies three
+      // velocity fields to the host and walks the whole grid on one core. On
+      // a large grid the probe can rival the 500 steps it follows, and a single
+      // MLUPS figure would hide which one to fix.
+      double t_step = 0.0, t_probe = 0.0;
       for (std::size_t t = 0; t < flow_max; t += probe) {
+        const auto s0 = std::chrono::steady_clock::now();
         for (std::size_t k = 0; k < probe; ++k) flow->step();
+        Kokkos::fence();
+        const auto s1 = std::chrono::steady_clock::now();
+        t_step += std::chrono::duration<double>(s1 - s0).count();
         used += probe;
         flow->compute_macroscopic();
         auto a = Kokkos::create_mirror_view_and_copy(HostSpace{}, flow->ux());
@@ -619,10 +629,13 @@ int main(int argc, char** argv) {
         const double rel = (prev > 0) ? std::abs(cur - prev) / cur : 1.0;
         std::printf("  %10zu %16.8e %14.3e\n", used, cur, rel);
         std::fflush(stdout);
+        t_probe += std::chrono::duration<double>(std::chrono::steady_clock::now() - s1).count();
         if (!std::isfinite(cur)) throw std::runtime_error("the wind solve diverged");
         if (prev > 0 && rel < flow_tol) break;
         prev = cur;
       }
+      std::printf("  flow:   %zu steps, %.1f s stepping (%.1f MLUPS) + %.1f s probing\n",
+                  used, t_step, double(g.cells()) * double(used) / t_step / 1e6, t_probe);
 
       // Hand the solved field to the scalar, and re-take the host mirrors so the
       // divergence diagnostic below measures the field actually being used.

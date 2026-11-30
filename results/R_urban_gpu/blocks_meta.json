@@ -1,0 +1,9 @@
+{
+  "place": "synthetic block city (tools/block_city.py)",
+  "nx": 160,
+  "ny": 96,
+  "nz": 40,
+  "dx": 5.0,
+  "dz": 5.0,
+  "built_fraction": 0.26666666666666666
+}

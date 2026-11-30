@@ -1,0 +1,117 @@
+#!/bin/bash --login
+#==============================================================================
+#  First job on Bede: does the Kokkos tree, built for the GPU, reproduce the
+#  laptop? Run it before any production urban run, and again after any change
+#  to src/ or a module change.
+#
+#  WHAT IS ESTABLISHED WITHOUT A GPU (2026-11-30). On the laptop (Apple M3,
+#  Threads backend, FP64) the block city of tools/block_city.py was run at 2000
+#  and 20000 wind steps, and rerun with -ffp-contract=off and =fast to see what
+#  a rounding difference alone does to the printed numbers -- the device will
+#  not round like the laptop, nvcc fuses multiply-adds by default. The logs and
+#  what they showed are in results/R_urban_gpu/README.md.
+#
+#  WHAT IS NOT. None of urban, the regularised walls under TRT, or the outlet
+#  fix of 2026-11-28 (FluidSolver's two-pass sweep) has run on a device. On a
+#  GPU the defect that fix removed would have been a genuine race rather than
+#  the systematic error it was on the CPU, so it is the first thing to check.
+#
+#    1. tests/test_streaming: Esoteric Pull against TwoLattice through an open
+#       channel, once per outlet code. Exact agreement or FAIL. GATED.
+#    2. urban on the block city, 2000 wind steps, against
+#       results/R_urban_gpu/ref_2000.txt via bede/compare_urban.py. GATED.
+#    3. The same at 20000 steps against ref_20000.txt. ALSO GATED: the solve
+#       does not settle there, but rounding differences did not grow into any
+#       printed digit over 20000 steps on the laptop, so a difference that
+#       shows is not rounding.
+#    4. The wind solve's MLUPS, for sizing production runs.
+#
+#  Submit FROM THE REPO ROOT (sbatch copies the script, so the submit directory
+#  is the only handle it has), after bash bede/build.sh on the same
+#  architecture:
+#      GH200:  inside `ghlogin -A <project>`:
+#                  sbatch -A <project> -p ghtest bede/verify.sub
+#      V100:   on a login node:
+#                  BEDE_MODULES="..." sbatch -A <project> -p test bede/verify.sub
+#  The test partitions cap a job at 30 minutes; this needs a few, plus any
+#  rebuild after a git pull.
+#==============================================================================
+#SBATCH --nodes=1
+#SBATCH --gres=gpu:1
+#SBATCH --time=0:30:0
+#SBATCH --job-name=m3lb_verify
+#SBATCH --output=bede_verify-%j.log
+
+set -euo pipefail
+ROOT=${M3LB_ROOT:-$SLURM_SUBMIT_DIR}
+if [ ! -f "$ROOT/bede/env.sh" ]; then
+  echo "ERROR: no bede/env.sh under $ROOT -- submit from the repo root, or set M3LB_ROOT" >&2
+  exit 1
+fi
+cd "$ROOT"
+# shellcheck source=bede/env.sh
+source bede/env.sh
+
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+echo "node $(hostname), commit $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- src demonstrator tests || echo ' + LOCAL CHANGES')"
+
+CACHE="$BEDE_BUILD/CMakeCache.txt"
+if [ ! -f "$CACHE" ]; then
+  echo "ERROR: $BEDE_BUILD is not configured -- run bash bede/build.sh on this architecture first" >&2
+  exit 1
+fi
+if ! grep -q '^LBM_PRECISION:STRING=double' "$CACHE"; then
+  echo "ERROR: $BEDE_BUILD is not an FP64 build; the references are FP64" >&2
+  exit 1
+fi
+# No configure step here, so no network: this only recompiles what a git pull
+# changed, which keeps the binaries in step with the checkout being verified.
+cmake --build "$BEDE_BUILD" --target test_streaming -j "$(nproc)"
+cmake --build "$BEDE_BUILD" --target urban -j "$(nproc)"
+
+OUT="$ROOT/runs/bede_verify/$SLURM_JOB_ID"
+mkdir -p "$OUT"
+REF="$ROOT/results/R_urban_gpu"
+fail=0
+
+echo; echo "==== 1. outlets: Esoteric Pull against TwoLattice (GATED)"
+if "$BEDE_BUILD/tests/test_streaming" > "$OUT/test_streaming.log" 2>&1; then
+  grep -E "through the outlet|checks," "$OUT/test_streaming.log"
+else
+  grep -E "FAIL|checks," "$OUT/test_streaming.log" || tail -20 "$OUT/test_streaming.log"
+  fail=1
+fi
+
+# The reference command, verbatim apart from the paths. -flow-tol 0 runs every
+# step: a tolerance-based stop could end the two runs at different steps.
+run_urban() {
+  local n=$1
+  local args=(-geom "$REF/blocks" -out "$OUT/vtk_$n" -mode solved -lateral periodic
+              -bearing 270 -visc 8 -flow-steps "$n" -flow-tol 0 -diff 5 -minutes 1
+              -out-every 60 -src 30 48 1)
+  mkdir -p "$OUT/vtk_$n"
+  "$BEDE_BUILD/demonstrator/urban" "${args[@]}" > "$OUT/urban_$n.log" 2>&1
+}
+
+for n in 2000 20000; do
+  echo; echo "==== urban, block city, $n wind steps"
+  if ! run_urban "$n"; then
+    echo "urban exited non-zero:"; tail -20 "$OUT/urban_$n.log"; fail=1; continue
+  fi
+  if command -v python3 > /dev/null; then
+    python3 bede/compare_urban.py "$REF/ref_$n.txt" "$OUT/urban_$n.log" --gate || fail=1
+  else
+    echo "no python3 on this node: compare by hand"
+    diff <(grep -E '^ +[0-9]+ +[0-9.e+-]+ +[0-9.e+-]+$' "$REF/ref_$n.txt") \
+         <(grep -E '^ +[0-9]+ +[0-9.e+-]+ +[0-9.e+-]+$' "$OUT/urban_$n.log") || true
+    fail=1
+  fi
+done
+
+echo
+if [ "$fail" -eq 0 ]; then
+  echo "==== VERIFY PASSED on $BEDE_KIND. Logs: $OUT"
+else
+  echo "==== VERIFY FAILED on $BEDE_KIND -- do not run production. Logs: $OUT"
+fi
+exit "$fail"
