@@ -118,11 +118,20 @@ project's own Kokkos download cannot be used for CUDA, because Kokkos wants its
 rejects does not stop the others. More targets: `bash bede/build.sh poiseuille
 regularized`.
 
-**None of these has been compiled by nvcc for this hardware yet**, and nothing in
-the repository records `urban` being compiled by nvcc at all (the Colab build
-list does not include it). The nvcc restrictions this tree already
-works around are argued where they bite (`grep -rn NVCC src/`); a new one would
-surface here as a compile error. Keep the compiler output.
+**The last nvcc build of this tree before Bede was Colab's, on 2026-08-23**, and
+nothing before Bede records `urban` being compiled by nvcc at all (the Colab
+build list does not include it). The first GH200 build (2026-12-01) stopped
+`test_streaming` on one table in `src/boundary/Specular.hpp`, written after the
+Colab build, that host compilers accept and nvcc does not; it is fixed, and its
+banner says why. Nothing else in what `urban` and `test_streaming` include was
+found by reading, but reading is not compiling. The nvcc restrictions this tree
+works around are argued where they bite (`grep -rn NVCC src/`). Keep the
+compiler output.
+
+**Check the build before you queue for a GPU.** `build.sh` ends with
+`built in build-gh: test_streaming urban` when both compiled, or
+`FAILED: <targets>`. A verify job submitted after a failed build waits for a GPU
+and then fails at the same compile.
 
 ---
 

@@ -99,13 +99,26 @@ namespace lbm {
 //  direction, i.e. Q^2 comparisons per wall cell per step (729 on D3Q27), and
 //  more to the point it would put a runtime-indexed table where CLAUDE.md's
 //  moment-index rule says not to.
+//
+//  READ IT THROUGH mirror_of(), NEVER AS A NAMESPACE-SCOPE VARIABLE. It was
+//  `inline constexpr MirrorTable<L> mirror_table{}` until 2026-12-01, which
+//  every host compiler accepts and nvcc does not: a namespace-scope constexpr
+//  object of CLASS type has no device copy, so device code may use it only in
+//  a constant expression, and `m[ax][i]` with a run-time `ax` is not one --
+//  "identifier mirror_table<D3Q27> is undefined in device code", the error
+//  that stopped tests/test_streaming.cpp on Bede's GH200, repeated once per
+//  instantiation. The last nvcc build of this tree
+//  (Colab, 2026-08-23) predates this file, so nothing had compiled it for a
+//  device until then. A function-local constexpr table is what Lattices.hpp's
+//  cx()/w_num() already do, and nvcc accepts it; that is the whole fix. The
+//  permutation is unchanged, so every host result is bit-identical.
 //------------------------------------------------------------------------------
 template <class L>
 struct MirrorTable {
   static constexpr int Q = L::Q;
   int m[3][Q];
 
-  constexpr MirrorTable() : m{} {
+  KOKKOS_INLINE_FUNCTION constexpr MirrorTable() : m{} {
     for (int a = 0; a < 3; ++a)
       for (int i = 0; i < Q; ++i) {
         int c[3] = {cvel<L>(i, 0), cvel<L>(i, 1), cvel<L>(i, 2)};
@@ -118,8 +131,13 @@ struct MirrorTable {
   }
 };
 
+// m[axis][i]: the direction that mirrors i about `axis`. See the note above on
+// why this is a function holding a local table and not a variable.
 template <class L>
-inline constexpr MirrorTable<L> mirror_table{};
+KOKKOS_INLINE_FUNCTION constexpr int mirror_of(int axis, int i) {
+  constexpr MirrorTable<L> t{};
+  return t.m[axis][i];
+}
 
 // Axis a wall normal acts on: 0 for +-x, 1 for +-y, 2 for +-z.
 KOKKOS_INLINE_FUNCTION
@@ -179,7 +197,7 @@ KOKKOS_INLINE_FUNCTION void mirror_unknowns(R* g, std::uint8_t code) {
   for (int i = 0; i < L::Q; ++i) h[i] = g[i];
   for (int i = 0; i < L::Q; ++i)
     if (cvel<L>(i, ax) * sg < 0)             // points INTO the domain: unknown
-      g[i] = h[mirror_table<L>.m[ax][i]];
+      g[i] = h[mirror_of<L>(ax, i)];
 }
 
 //------------------------------------------------------------------------------
@@ -270,7 +288,7 @@ KOKKOS_INLINE_FUNCTION void mirror_unknowns_faces(R* f, std::uint8_t faces) {
     for (int a = 0; a < 3; ++a) {
       const int s = face_sign(faces, a);
       if (s != 0 && cvel<L>(i, a) * s < 0) {   // points INTO the domain
-        j = mirror_table<L>.m[a][j];           // composition over the subset
+        j = mirror_of<L>(a, j);           // composition over the subset
         unknown = true;
       }
     }
@@ -333,7 +351,7 @@ KOKKOS_INLINE_FUNCTION void mirror_unknowns_parity(R* g, std::uint8_t faces,
     for (int k = 0; k < 3; ++k) {
       const int fs = face_sign(faces, k);
       if (fs != 0 && cvel<L>(i, k) * fs < 0) {   // points INTO the domain
-        j = mirror_table<L>.m[k][j];
+        j = mirror_of<L>(k, j);
         if ((a == k) == conducting) s = -s;      // this plane flips component a
         unknown = true;
       }
@@ -348,13 +366,18 @@ KOKKOS_INLINE_FUNCTION void mirror_unknowns_parity(R* g, std::uint8_t faces,
 //  lattice that failed this would silently reflect some directions onto
 //  themselves and leak momentum through the wall.
 //------------------------------------------------------------------------------
+// The table is built ONCE here rather than read through mirror_of(): in a
+// constant evaluation every mirror_of() call rebuilds it, and 3 x 27 x 2 builds
+// of a 27 x 27 search exceed clang's constexpr step limit. It is the same
+// constructor, so this checks exactly the table mirror_of() returns.
 template <class L>
 constexpr bool mirror_is_permutation() {
+  constexpr MirrorTable<L> t{};
   for (int a = 0; a < (L::D == 3 ? 3 : 2); ++a) {
     for (int i = 0; i < L::Q; ++i) {
-      const int j = mirror_table<L>.m[a][i];
+      const int j = t.m[a][i];
       // involution, and the normal component really did flip
-      if (mirror_table<L>.m[a][j] != i) return false;
+      if (t.m[a][j] != i) return false;
       if (cvel<L>(j, a) != -cvel<L>(i, a)) return false;
       for (int b = 0; b < 3; ++b)
         if (b != a && cvel<L>(j, b) != cvel<L>(i, b)) return false;

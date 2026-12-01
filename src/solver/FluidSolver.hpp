@@ -818,7 +818,7 @@ class FluidSolver {
         Real fin[Q], fout[Q];
         fin[0] = acc.load_rest(nbs);
         for (int i = 1; i < Q; i += 2) acc.load_pair(nbs, i, fin[i], fin[i + 1]);
-        for (int i = 0; i < Q; ++i) fout[i] = fin[mirror_table<L>.m[ax][i]];
+        for (int i = 0; i < Q; ++i) fout[i] = fin[mirror_of<L>(ax, i)];
         acc.store_rest(nbs, fout[0]);
         for (int i = 1; i < Q; i += 2) acc.store_pair(nbs, i, fout[i], fout[i + 1]);
         return;

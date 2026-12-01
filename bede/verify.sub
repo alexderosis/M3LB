@@ -66,8 +66,15 @@ if ! grep -q '^LBM_PRECISION:STRING=double' "$CACHE"; then
 fi
 # No configure step here, so no network: this only recompiles what a git pull
 # changed, which keeps the binaries in step with the checkout being verified.
-cmake --build "$BEDE_BUILD" --target test_streaming -j "$(nproc)"
-cmake --build "$BEDE_BUILD" --target urban -j "$(nproc)"
+# A compile failure still ends in a verdict line: job 1123877 (2026-12-01)
+# waited for a GPU and then died inside make, so its log never said FAILED.
+for t in test_streaming urban; do
+  if ! cmake --build "$BEDE_BUILD" --target "$t" -j "$(nproc)"; then
+    echo "==== VERIFY FAILED on $BEDE_KIND: $t does not compile (compiler output above)."
+    echo "     Fix it in ghlogin with  bash bede/build.sh  -- no GPU queue -- then resubmit."
+    exit 1
+  fi
+done
 
 OUT="$ROOT/runs/bede_verify/$SLURM_JOB_ID"
 mkdir -p "$OUT"
