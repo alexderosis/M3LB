@@ -45,8 +45,10 @@ case "$(uname -m)" in
   ppc64le)
     BEDE_KIND=v100; BEDE_ARCH=VOLTA70;  BEDE_BUILD=build-v100
     if [ -z "${BEDE_MODULES:-}" ]; then
-      echo "bede/env.sh: on ppc64le set BEDE_MODULES to a CUDA 12 module and a gcc >= 10" >&2
-      echo "             module, from:  module avail cuda gcc" >&2
+      echo "bede/env.sh: this is a ppc64le (POWER9/V100) node -- Bede's login nodes are." >&2
+      echo "             For the GH200, start  ghlogin -A <project> -c 8 --mem 32G --time 3:00:00" >&2
+      echo "             and run this again inside it. For the V100s, set BEDE_MODULES to a" >&2
+      echo "             CUDA 12 module and a gcc >= 10 module, from:  module avail cuda gcc" >&2
       return 1
     fi ;;
   *)
